@@ -1,0 +1,81 @@
+name: Create GitHub profile repository
+
+on:
+  workflow_dispatch:
+  create:
+
+permissions:
+  contents: read
+
+jobs:
+  create-profile:
+    if: github.event_name == 'workflow_dispatch' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'profile-bootstrap-'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Create profile repository using a scoped secret
+        shell: bash
+        env:
+          PROFILE_REPO_PAT: ${{ secrets.PROFILE_REPO_PAT }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import sys
+          import urllib.error
+          import urllib.request
+
+          owner = "KernelGhost-gif"
+          repo_name = "KernelGhost-gif"
+          token = os.environ.get("PROFILE_REPO_PAT", "").strip()
+          if not token:
+              sys.exit("Missing Actions secret PROFILE_REPO_PAT.")
+
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": "Bearer " + token,
+              "X-GitHub-Api-Version": "2026-03-10",
+              "Content-Type": "application/json",
+              "User-Agent": "profile-repository-bootstrap",
+          }
+
+          def api(path, method="GET", payload=None):
+              data = None if payload is None else json.dumps(payload).encode("utf-8")
+              request = urllib.request.Request(
+                  "https://api.github.com" + path,
+                  data=data,
+                  headers=headers,
+                  method=method,
+              )
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  raw = response.read()
+                  return response.status, json.loads(raw) if raw else {}
+
+          _, user = api("/user")
+          if user.get("login", "").casefold() != owner.casefold():
+              sys.exit("The configured token is not authenticated as the expected GitHub account.")
+
+          try:
+              _, existing = api(f"/repos/{owner}/{repo_name}")
+              if existing.get("owner", {}).get("login", "").casefold() != owner.casefold():
+                  sys.exit("A repository with the requested name exists under a different owner.")
+              if existing.get("private", True):
+                  sys.exit("The existing profile repository is private; no visibility changes were made.")
+              print("The public profile repository already exists: " + existing.get("html_url", ""))
+          except urllib.error.HTTPError as error:
+              if error.code != 404:
+                  raise
+              _, created = api(
+                  "/user/repos",
+                  method="POST",
+                  payload={
+                      "name": repo_name,
+                      "description": "GitHub profile README for KernelGhost-gif",
+                      "private": False,
+                      "auto_init": True,
+                  },
+              )
+              print("Created public profile repository: " + created.get("html_url", ""))
+
+          print("Repository bootstrap completed. The README will be committed in a follow-up step.")
+          PY
